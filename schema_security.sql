@@ -5,11 +5,11 @@ BEGIN;
 
 -- 1. Authentification : colonnes nécessaires à AbstractBaseUser ---------------
 ALTER TABLE utilisateur
-    ADD COLUMN password   VARCHAR(128) NOT NULL DEFAULT '!',
-    ADD COLUMN last_login TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS password   VARCHAR(128) NOT NULL DEFAULT '!',
+    ADD COLUMN IF NOT EXISTS last_login TIMESTAMPTZ;
 
 -- 2. Pièces : taille du fichier (cahier des charges §4) -----------------------
-ALTER TABLE piece_jointe ADD COLUMN taille BIGINT;
+ALTER TABLE piece_jointe ADD COLUMN IF NOT EXISTS taille BIGINT;
 
 -- 3. Valeurs de statut contrôlées ---------------------------------------------
 ALTER TABLE dossier
