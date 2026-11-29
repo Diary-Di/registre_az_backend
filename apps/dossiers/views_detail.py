@@ -6,8 +6,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.access.services import journaliser, verifier_acces
+from apps.access.services import journaliser, niveau_habilitation, verifier_acces
 from apps.dossiers.models import (
+    PieceJointe,
     Renseignement,
     RenseignementSource,
     Source,
@@ -117,7 +118,18 @@ class RenseignementDetailView(APIView):
             "auteur": version.auteur_id,
             "horodatage": version.horodatage,
         }
-        data["sources"] = [_payload_source(l.source, l) for l in liaisons]
+        plafond = niveau_habilitation(request.user)
+        data["sources"] = []
+        for liaison in liaisons:
+            source = _payload_source(liaison.source, liaison)
+            # une pièce au-dessus de l'habilitation n'est pas annoncée
+            source["pieces"] = [
+                {"id": p.id, "type": p.type, "taille": p.taille,
+                 "niveau": p.niveau, "empreinte": p.empreinte}
+                for p in PieceJointe.objects.filter(
+                    source=liaison.source, niveau__lte=plafond).order_by("id")
+            ]
+            data["sources"].append(source)
         data["validation"] = None if validation is None else {
             "decision": validation.decision,
             "reviseur": validation.reviseur_id,
