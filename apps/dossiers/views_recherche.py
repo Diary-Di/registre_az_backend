@@ -26,8 +26,6 @@ CONFIG = "french"
 
 class RechercheView(APIView):
     """
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "recherche"
     GET ?q=... : cherche dans le titre, le résumé, le contenu des versions,
     les titres de sources et les passages cités.
 
@@ -35,6 +33,8 @@ class RechercheView(APIView):
     un renseignement hors du corpus accessible n'apparaît ni dans les résultats
     ni dans le total.
     """
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "recherche"
 
     def get(self, request):
         user = request.user

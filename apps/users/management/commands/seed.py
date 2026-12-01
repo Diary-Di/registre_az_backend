@@ -87,10 +87,10 @@ class Command(BaseCommand):
         password_hash = make_password(self.demo_password)
 
         users_data = [
-            ("admin.az", units["Direction Générale"], "actif", True),
-            ("directeur", units["Direction Générale"], "actif", True),
-            ("directeur02", units["Direction Générale"], "actif", True),
-            ("analyste01", units["Service Renseignement"], "actif", True),
+            ("admin.az", units["Direction Générale"], "actif", False),
+            ("directeur", units["Direction Générale"], "actif", False),
+            ("directeur02", units["Direction Générale"], "actif", False),
+            ("analyste01", units["Service Renseignement"], "actif", False),
             ("analyste02", units["Service Renseignement"], "actif", False),
             ("securite01", units["Service Sécurité"], "actif", False),
             ("agent01", units["Service Administration"], "actif", False),

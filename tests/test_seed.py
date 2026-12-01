@@ -57,6 +57,7 @@ def test_seed_creates_demo_data_matching_schema(monkeypatch):
         assert cursor.fetchone()[0] == 0
 
     assert Dossier.objects.count() == 5
+    assert not Utilisateur.objects.filter(mfa_actif=True).exists()
 
     analyste = Utilisateur.objects.get(identifiant="analyste01")
     dossier = Dossier.objects.get(titre="Analyse restreinte")

@@ -19,7 +19,7 @@
 - Les connexions sont limitées par défaut à 5/minute; les tentatives et décisions de connexion sont journalisées. Les comptes avec `mfa_actif` doivent valider un code TOTP.
 - Le refresh JWT n'est jamais exposé au JavaScript; il est rotatif, placé dans un cookie HttpOnly et révoqué à la déconnexion.
 - Les pièces acceptées sont limitées à des formats non exécutables; empreinte SHA-256 du client et du serveur doivent correspondre. Au téléchargement, le serveur vérifie l'objet complet avant d'émettre le moindre octet.
-- Les objets reçoivent une rétention `GOVERNANCE` d'un jour pendant l'enregistrement, puis une rétention `COMPLIANCE` selon `S3_RETENTION_JOURS`. Si une opération échoue avant la finalisation, un objet temporaire peut rester verrouillé pendant cette journée. La durée de production doit être choisie et approuvée juridiquement, elle n'est pas fixée par le code.
+- Les objets reçoivent une rétention `GOVERNANCE` d'un jour, puis la rétention finale `COMPLIANCE` selon `S3_RETENTION_JOURS` est posée sur leur version exacte avant création de la ligne en base. Un échec de cette étape déclenche une tentative de suppression avec contournement de la rétention `GOVERNANCE`; si cette suppression échoue, l'objet peut rester verrouillé jusqu'à l'expiration de sa rétention effective. Une panne DB après la rétention finale peut laisser un objet WORM orphelin jusqu'à son échéance. La durée de production doit être choisie et approuvée juridiquement, elle n'est pas fixée par le code.
 - `journal_acces`, `validation` et `piece_jointe` sont append-only. Le rôle d'exécution doit être distinct du propriétaire des tables.
 
 ## Exploitation et limites explicites

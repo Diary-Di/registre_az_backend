@@ -6,7 +6,9 @@ import time
 from datetime import timedelta
 
 from django.db import connection
+import pytest
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken
 
 from tests.conftest import MOT_DE_PASSE
 from apps.users.mfa import chiffrer_secret
@@ -74,6 +76,54 @@ def test_contexte_rls_est_nettoye_apres_la_requete(monde):
         assert curseur.fetchone()[0] == ""
 
 
+@pytest.mark.django_db
+def test_login_avec_role_az_app_ecrit_le_journal_rls(monde):
+    user = monde.utilisateur("az-app-login")
+    with connection.cursor() as curseur:
+        curseur.execute(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s",
+            ["az_app"],
+        )
+        role = curseur.fetchone()
+        if role is None:
+            pytest.skip("Le rôle az_app doit être provisionné pour ce test d'intégration.")
+        assert role == (False, False)
+        curseur.execute(
+            "SELECT current_user, "
+            "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+        )
+        current_role, is_superuser = curseur.fetchone()
+        curseur.execute("SELECT pg_has_role(current_user, %s, 'MEMBER')", ["az_app"])
+        est_membre = curseur.fetchone()[0]
+        if current_role != "az_app" and not is_superuser and not est_membre:
+            pytest.skip("L'utilisateur PostgreSQL du test ne peut pas SET ROLE az_app.")
+
+        if current_role != "az_app":
+            curseur.execute("GRANT USAGE ON SCHEMA public TO az_app")
+            curseur.execute(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO az_app"
+            )
+            curseur.execute(
+                "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO az_app"
+            )
+            curseur.execute("SET ROLE az_app")
+
+    try:
+        reponse = APIClient().post(
+            "/api/auth/login/",
+            {"identifiant": "az-app-login", "password": MOT_DE_PASSE},
+            format="json",
+        )
+        assert reponse.status_code == 200
+        with connection.cursor() as curseur:
+            curseur.execute("SELECT current_setting('app.user_id', TRUE)")
+            assert curseur.fetchone()[0] == ""
+    finally:
+        if current_role != "az_app":
+            with connection.cursor() as curseur:
+                curseur.execute("RESET ROLE")
+
+
 def test_refresh_rotatif_et_logout_revoque_le_cookie(monde):
     monde.utilisateur("analyste1")
     client = APIClient()
@@ -88,6 +138,24 @@ def test_refresh_rotatif_et_logout_revoque_le_cookie(monde):
     assert "access" in renouvele.json()
     nouveau = client.cookies["az_refresh"].value
     assert nouveau != ancien
+    assert client.post("/api/auth/logout/").status_code == 204
+    assert client.post("/api/auth/refresh/").status_code == 401
+
+
+def test_login_refresh_et_logout_ignorent_un_access_expire(monde):
+    user = monde.utilisateur("analyste-expire")
+    client = APIClient()
+    access_expire = AccessToken.for_user(user)
+    access_expire.set_exp(lifetime=timedelta(seconds=-1))
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_expire}")
+
+    login = client.post(
+        "/api/auth/login/",
+        {"identifiant": "analyste-expire", "password": MOT_DE_PASSE},
+        format="json",
+    )
+    assert login.status_code == 200
+    assert client.post("/api/auth/refresh/").status_code == 200
     assert client.post("/api/auth/logout/").status_code == 204
     assert client.post("/api/auth/refresh/").status_code == 401
 
@@ -113,6 +181,9 @@ def test_login_mfa_verifie_le_code_totp(monde):
         "/api/auth/login/", {"identifiant": "mfa", "password": MOT_DE_PASSE}, format="json")
     assert demande.status_code == 202
     challenge = demande.json()["challenge"]
+    access_expire = AccessToken.for_user(user)
+    access_expire.set_exp(lifetime=timedelta(seconds=-1))
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_expire}")
     refuse = client.post("/api/auth/mfa/verify/",
                          {"challenge": challenge, "code": "000000"}, format="json")
     assert refuse.status_code == 401

@@ -168,3 +168,15 @@ def test_chaque_recherche_est_journalisee(scene):
     assert [l.contexte for l in lignes] == [
         {"q": "zebra", "resultats": 1}, {"q": "inconnu", "resultats": 0}]
     assert all(l.acteur_id == chercheur.id for l in lignes)
+
+
+def test_throttle_recherche_applique_le_scope(scene, monkeypatch):
+    from django.core.cache import cache
+    from rest_framework.throttling import ScopedRateThrottle
+
+    monde, chercheur, *_ = scene
+    monkeypatch.setitem(ScopedRateThrottle.THROTTLE_RATES, "recherche", "2/min")
+    cache.clear()
+    reponses = [chercher(monde, chercheur, "requete") for _ in range(6)]
+    assert [reponse.status_code for reponse in reponses] == [
+        200, 200, 429, 429, 429, 429]

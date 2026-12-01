@@ -9,14 +9,22 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.access.services import journaliser
+from apps.users.authentication import set_tenant_context
 from apps.users.mfa import code_valide, dechiffrer_secret, chiffrer_secret, nouveau_secret
 
 User = get_user_model()
 REFRESH_COOKIE = "az_refresh"
 REFRESH_PATH = "/api/auth/"
+
+
+class BearerChallengeMixin:
+    def get_authenticate_header(self, request):
+        del request
+        return "Bearer"
 
 
 def _reponse_jetons(user):
@@ -34,7 +42,8 @@ def _reponse_jetons(user):
     return response
 
 
-class LoginView(APIView):
+class LoginView(BearerChallengeMixin, APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
@@ -48,6 +57,7 @@ class LoginView(APIView):
                         {"identifiant": identifiant[:128]})
             raise AuthenticationFailed("Identifiant ou mot de passe invalide.")
 
+        set_tenant_context(user.pk)
         if user.mfa_actif:
             if not user.mfa_secret:
                 journaliser(user, "connexion", "utilisateur", user.id, False,
@@ -70,7 +80,8 @@ class MfaVerifySerializer(serializers.Serializer):
     code = serializers.CharField()
 
 
-class MfaVerifyView(APIView):
+class MfaVerifyView(BearerChallengeMixin, APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "mfa"
@@ -85,6 +96,7 @@ class MfaVerifyView(APIView):
         except (signing.BadSignature, signing.SignatureExpired, User.DoesNotExist, KeyError):
             raise AuthenticationFailed("Connexion invalide ou expirée.")
 
+        set_tenant_context(user.pk)
         secret = dechiffrer_secret(user.mfa_secret or "")
         if not user.is_active or not user.mfa_actif or not secret \
                 or not code_valide(secret, entree.validated_data["code"]):
@@ -133,7 +145,8 @@ class MfaConfirmView(APIView):
         return Response({"mfa_actif": True})
 
 
-class RefreshView(APIView):
+class RefreshView(BearerChallengeMixin, APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -156,17 +169,26 @@ class RefreshView(APIView):
 
 
 class LogoutView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
         refresh = request.COOKIES.get(REFRESH_COOKIE)
+        user = None
         if refresh:
             try:
-                RefreshToken(refresh).blacklist()
+                jeton = RefreshToken(refresh)
+                identifiant = jeton.get(jwt_settings.USER_ID_CLAIM)
+                if identifiant is not None:
+                    user = User.objects.filter(pk=identifiant).first()
+                jeton.blacklist()
             except TokenError:
-                journaliser(request.user, "deconnexion", "utilisateur", request.user.id,
-                            False, {"motif": "jeton_invalide"})
+                journaliser(None, "deconnexion", "utilisateur", None, False,
+                            {"motif": "jeton_invalide"})
+        if user is not None:
+            set_tenant_context(user.pk)
         response = Response(status=status.HTTP_204_NO_CONTENT)
         response.delete_cookie(REFRESH_COOKIE, path=REFRESH_PATH, samesite="Strict")
-        journaliser(request.user, "deconnexion", "utilisateur", request.user.id, True)
+        journaliser(user, "deconnexion", "utilisateur",
+                    user.id if user is not None else None, True)
         return response

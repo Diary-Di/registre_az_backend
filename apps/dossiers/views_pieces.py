@@ -1,6 +1,5 @@
 import hashlib
 import logging
-import mimetypes
 import uuid
 from datetime import timedelta
 from urllib.parse import quote, unquote
@@ -50,11 +49,10 @@ _TYPES_AUTORISES = {
 
 
 def _valider_type(fichier):
-    extension = mimetypes.guess_type(fichier.name or "")[0]
     ext = (fichier.name or "").rsplit(".", 1)[-1].lower()
     ext = f".{ext}" if "." in (fichier.name or "") else ""
     type_attendu = _TYPES_AUTORISES.get(ext)
-    if type_attendu is None or extension != type_attendu[0]:
+    if type_attendu is None:
         raise ValidationError({"fichier": "Type de fichier non autorisé."})
     contenu = fichier.read()
     fichier.seek(0)
@@ -71,7 +69,11 @@ def _valider_type(fichier):
             valide = False
     if not valide:
         raise ValidationError({"fichier": "Le contenu ne correspond pas au type déclaré."})
-    if fichier.content_type not in (None, "", "application/octet-stream", type_attendu[0]):
+    type_declare = (fichier.content_type or "").split(";", 1)[0].strip().lower()
+    types_acceptes = {type_attendu[0], "application/octet-stream", ""}
+    if ext == ".csv":
+        types_acceptes.add("application/vnd.ms-excel")
+    if type_declare not in types_acceptes:
         raise ValidationError({"fichier": "Le type MIME déclaré ne correspond pas au fichier."})
     return type_attendu[0], contenu
 
@@ -98,6 +100,8 @@ class PieceCreateView(_CycleView):
         if renseignement.auteur_id != request.user.id:
             self.refuser(request, renseignement, "auteur_seul",
                          "Seul l'auteur peut joindre une pièce.")
+        if renseignement.statut != "brouillon":
+            raise Conflit()
 
         # Niveau de la pièce : au moins celui du renseignement, au plus l'habilitation
         try:
@@ -124,7 +128,7 @@ class PieceCreateView(_CycleView):
         cle = f"dossier-{renseignement.dossier_id}/renseignement-{renseignement.id}/{uuid.uuid4().hex}"
         stockage = client_s3()
         try:
-            stockage.put_object(
+            objet = stockage.put_object(
                 Bucket=settings.S3_BUCKET,
                 Key=cle,
                 Body=contenu,
@@ -137,6 +141,35 @@ class PieceCreateView(_CycleView):
             logger.exception("Échec de l'envoi S3 (clé %s)", cle)
             raise StockageIndisponible()
 
+        version_id = objet.get("VersionId")
+        try:
+            retention = {
+                "Bucket": settings.S3_BUCKET,
+                "Key": cle,
+                "Retention": {
+                    "Mode": "COMPLIANCE",
+                    "RetainUntilDate": timezone.now()
+                    + timedelta(days=settings.S3_RETENTION_JOURS),
+                },
+            }
+            if version_id is not None:
+                retention["VersionId"] = version_id
+            stockage.put_object_retention(**retention)
+        except (ClientError, BotoCoreError):
+            logger.exception("Échec de l'application de la rétention WORM (clé %s)", cle)
+            suppression = {
+                "Bucket": settings.S3_BUCKET,
+                "Key": cle,
+                "BypassGovernanceRetention": True,
+            }
+            if version_id is not None:
+                suppression["VersionId"] = version_id
+            try:
+                stockage.delete_object(**suppression)
+            except (ClientError, BotoCoreError):
+                logger.exception("Impossible de supprimer l'objet S3 temporaire protégé %s", cle)
+            raise StockageIndisponible()
+
         enregistre = False
         try:
             with transaction.atomic():
@@ -147,32 +180,17 @@ class PieceCreateView(_CycleView):
                     source_id=source_id, objet_stockage=cle, empreinte=empreinte,
                     type=type_mime, niveau=niveau, taille=fichier.size,
                 )
+                journaliser(request.user, "creer", "piece_jointe", piece.id, True,
+                            {"dossier_id": renseignement.dossier_id,
+                             "renseignement_id": renseignement.id})
             enregistre = True
         finally:
             if not enregistre:
-                try:
-                    stockage.delete_object(Bucket=settings.S3_BUCKET, Key=cle)
-                except (ClientError, BotoCoreError):
-                    logger.exception(
-                        "Impossible de supprimer l'objet S3 temporaire protégé %s", cle)
-
-        try:
-            stockage.put_object_retention(
-                Bucket=settings.S3_BUCKET,
-                Key=cle,
-                Retention={
-                    "Mode": "COMPLIANCE",
-                    "RetainUntilDate": timezone.now()
-                    + timedelta(days=settings.S3_RETENTION_JOURS),
-                },
-            )
-        except (ClientError, BotoCoreError):
-            logger.exception("Échec de l'application de la rétention WORM (clé %s)", cle)
-            raise StockageIndisponible()
-
-        journaliser(request.user, "creer", "piece_jointe", piece.id, True,
-                    {"dossier_id": renseignement.dossier_id,
-                     "renseignement_id": renseignement.id})
+                logger.error(
+                    "L'objet S3 protégé %s n'a pas d'enregistrement en base; "
+                    "il peut rester jusqu'à la fin de sa rétention COMPLIANCE.",
+                    cle,
+                )
         return Response(_payload(piece), status=status.HTTP_201_CREATED)
 
 
