@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from apps.access.services import Refus, dossiers_accessibles, evaluer_acces
+from apps.users.models import Organisme, UniteOrg
 
 
 def refus_de(user, dossier, action="lire", niveau_objet=None):
@@ -85,6 +86,7 @@ def test_condition_3_niveau_egal_accepte(monde):
     user = monde.utilisateur("niveau3", niveau=3)
     dossier = monde.dossier(niveau=3)
     monde.affecter(user, dossier)
+    monde.compartiment("COMP-A", dossier=dossier, utilisateurs=[user])
     evaluer_acces(user, dossier, "lire")
 
 
@@ -127,6 +129,43 @@ def test_condition_5_autorisation_nominative_valide(monde):
     dossier = monde.dossier()
     monde.autoriser(user, dossier, approbateur=chef)
     evaluer_acces(user, dossier, "lire")
+
+
+def test_niveau_3_sans_compartiment_est_refuse(monde):
+    user = monde.utilisateur("niveau3", niveau=3)
+    dossier = monde.dossier(niveau=3)
+    monde.affecter(user, dossier)
+    assert refus_de(user, dossier) == 4
+
+
+def test_niveau_4_avec_affectation_seule_est_refuse(monde):
+    user = monde.utilisateur("niveau4", niveau=4)
+    dossier = monde.dossier(niveau=4)
+    monde.affecter(user, dossier)
+    monde.compartiment("COMP-A", dossier=dossier, utilisateurs=[user])
+    assert refus_de(user, dossier) == 5
+
+
+def test_niveau_4_avec_autorisation_nominative_est_accepte(monde):
+    user = monde.utilisateur("niveau4", niveau=4)
+    approbateur = monde.utilisateur("approbateur", role="chef_cellule")
+    dossier = monde.dossier(niveau=4)
+    monde.compartiment("COMP-A", dossier=dossier, utilisateurs=[user])
+    monde.autoriser(user, dossier, approbateur=approbateur)
+    evaluer_acces(user, dossier, "lire")
+
+
+def test_organisme_different_est_refuse(monde):
+    user = monde.utilisateur("autre-organisme")
+    organisme = Organisme.objects.create(nom="Autre organisme")
+    unite = UniteOrg.objects.create(organisme=organisme, nom="Autre unité")
+    dossier = monde.dossier()
+    dossier.unite = unite
+    dossier.save(update_fields=["unite"])
+    monde.affecter(user, dossier)
+    with pytest.raises(Refus) as erreur:
+        evaluer_acces(user, dossier, "lire")
+    assert erreur.value.condition == 8
 
 
 def test_condition_5_autorisation_expiree(monde):

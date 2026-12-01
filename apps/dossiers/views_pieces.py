@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import mimetypes
 import uuid
 from datetime import timedelta
 from urllib.parse import quote, unquote
@@ -7,7 +8,7 @@ from urllib.parse import quote, unquote
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.db import transaction
-from django.http import StreamingHttpResponse
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
@@ -28,6 +29,51 @@ class StockageIndisponible(APIException):
     status_code = 503
     default_detail = "Stockage indisponible, réessayez plus tard."
     default_code = "stockage_indisponible"
+
+
+class EmpreinteInvalide(APIException):
+    status_code = 503
+    default_detail = "L'intégrité de la pièce n'a pas pu être vérifiée."
+    default_code = "integrite_indisponible"
+
+
+_TYPES_AUTORISES = {
+    ".pdf": ("application/pdf", lambda data: data.startswith(b"%PDF-")),
+    ".png": ("image/png", lambda data: data.startswith(b"\x89PNG\r\n\x1a\n")),
+    ".jpg": ("image/jpeg", lambda data: data.startswith(b"\xff\xd8\xff")),
+    ".jpeg": ("image/jpeg", lambda data: data.startswith(b"\xff\xd8\xff")),
+    ".gif": ("image/gif", lambda data: data.startswith((b"GIF87a", b"GIF89a"))),
+    ".txt": ("text/plain", None),
+    ".csv": ("text/csv", None),
+    ".log": ("text/plain", None),
+}
+
+
+def _valider_type(fichier):
+    extension = mimetypes.guess_type(fichier.name or "")[0]
+    ext = (fichier.name or "").rsplit(".", 1)[-1].lower()
+    ext = f".{ext}" if "." in (fichier.name or "") else ""
+    type_attendu = _TYPES_AUTORISES.get(ext)
+    if type_attendu is None or extension != type_attendu[0]:
+        raise ValidationError({"fichier": "Type de fichier non autorisé."})
+    contenu = fichier.read()
+    fichier.seek(0)
+    signature = type_attendu[1]
+    if signature is not None:
+        valide = signature(contenu[:16])
+    else:
+        try:
+            texte = contenu.decode("utf-8-sig")
+            entete = texte.lstrip().lower()[:512]
+            valide = not (entete.startswith("<!doctype html") or entete.startswith("<html")
+                          or entete.startswith("<svg"))
+        except UnicodeDecodeError:
+            valide = False
+    if not valide:
+        raise ValidationError({"fichier": "Le contenu ne correspond pas au type déclaré."})
+    if fichier.content_type not in (None, "", "application/octet-stream", type_attendu[0]):
+        raise ValidationError({"fichier": "Le type MIME déclaré ne correspond pas au fichier."})
+    return type_attendu[0], contenu
 
 
 def _payload(piece):
@@ -69,59 +115,65 @@ class PieceCreateView(_CycleView):
                 renseignement=renseignement, source_id=source_id).exists():
             raise NotFound("Source introuvable pour ce renseignement.")
 
-        # Empreinte SHA-256 calculée par Django avant tout stockage
-        sha = hashlib.sha256()
-        for bloc in fichier.chunks():
-            sha.update(bloc)
-        empreinte = sha.hexdigest()
+        type_mime, contenu = _valider_type(fichier)
+        empreinte = hashlib.sha256(contenu).hexdigest()
+        empreinte_client = str(request.data.get("empreinte", "")).lower()
+        if len(empreinte_client) != 64 or empreinte_client != empreinte:
+            raise ValidationError({"empreinte": "L'empreinte SHA-256 ne correspond pas au fichier."})
 
         cle = f"dossier-{renseignement.dossier_id}/renseignement-{renseignement.id}/{uuid.uuid4().hex}"
-        type_mime = fichier.content_type or "application/octet-stream"
-
-        with transaction.atomic():
-            renseignement = type(renseignement).objects.select_for_update().get(pk=renseignement.pk)
-            if renseignement.statut != "brouillon":
-                raise Conflit()
-
-            # La ligne est créée d'abord : si l'envoi échoue, tout est annulé
-            # (un objet WORM ne pourrait pas être supprimé ensuite).
-            piece = PieceJointe.objects.create(
-                source_id=source_id, objet_stockage=cle, empreinte=empreinte,
-                type=type_mime, niveau=niveau, taille=fichier.size,
+        stockage = client_s3()
+        try:
+            stockage.put_object(
+                Bucket=settings.S3_BUCKET,
+                Key=cle,
+                Body=contenu,
+                ContentType=type_mime,
+                ObjectLockMode="GOVERNANCE",
+                ObjectLockRetainUntilDate=timezone.now() + timedelta(days=1),
+                Metadata={"sha256": empreinte, "nom": quote(fichier.name or "piece")},
             )
-            fichier.seek(0)
-            try:
-                client_s3().put_object(
-                    Bucket=settings.S3_BUCKET,
-                    Key=cle,
-                    Body=fichier.file,
-                    ContentType=type_mime,
-                    ObjectLockMode="COMPLIANCE",
-                    ObjectLockRetainUntilDate=timezone.now()
-                    + timedelta(days=settings.S3_RETENTION_JOURS),
-                    Metadata={"sha256": empreinte, "nom": quote(fichier.name or "piece")},
+        except (ClientError, BotoCoreError):
+            logger.exception("Échec de l'envoi S3 (clé %s)", cle)
+            raise StockageIndisponible()
+
+        enregistre = False
+        try:
+            with transaction.atomic():
+                renseignement = type(renseignement).objects.select_for_update().get(pk=renseignement.pk)
+                if renseignement.statut != "brouillon":
+                    raise Conflit()
+                piece = PieceJointe.objects.create(
+                    source_id=source_id, objet_stockage=cle, empreinte=empreinte,
+                    type=type_mime, niveau=niveau, taille=fichier.size,
                 )
-            except (ClientError, BotoCoreError):
-                logger.exception("Échec de l'envoi S3 (clé %s)", cle)
-                raise StockageIndisponible()
+            enregistre = True
+        finally:
+            if not enregistre:
+                try:
+                    stockage.delete_object(Bucket=settings.S3_BUCKET, Key=cle)
+                except (ClientError, BotoCoreError):
+                    logger.exception(
+                        "Impossible de supprimer l'objet S3 temporaire protégé %s", cle)
 
-            journaliser(request.user, "creer", "piece_jointe", piece.id, True,
-                        {"dossier_id": renseignement.dossier_id,
-                         "renseignement_id": renseignement.id})
+        try:
+            stockage.put_object_retention(
+                Bucket=settings.S3_BUCKET,
+                Key=cle,
+                Retention={
+                    "Mode": "COMPLIANCE",
+                    "RetainUntilDate": timezone.now()
+                    + timedelta(days=settings.S3_RETENTION_JOURS),
+                },
+            )
+        except (ClientError, BotoCoreError):
+            logger.exception("Échec de l'application de la rétention WORM (clé %s)", cle)
+            raise StockageIndisponible()
 
+        journaliser(request.user, "creer", "piece_jointe", piece.id, True,
+                    {"dossier_id": renseignement.dossier_id,
+                     "renseignement_id": renseignement.id})
         return Response(_payload(piece), status=status.HTTP_201_CREATED)
-
-
-def _flux(corps, empreinte_attendue, user, piece_id):
-    """Diffuse le fichier en recalculant son empreinte ; une différence est journalisée."""
-    sha = hashlib.sha256()
-    for bloc in corps.iter_chunks(chunk_size=64 * 1024):
-        sha.update(bloc)
-        yield bloc
-    if sha.hexdigest() != empreinte_attendue:
-        logger.error("Empreinte différente pour la pièce %s", piece_id)
-        journaliser(user, "telecharger", "piece_jointe", piece_id, False,
-                    {"regle": "empreinte_differente"})
 
 
 class PieceTelechargerView(APIView):
@@ -161,14 +213,17 @@ class PieceTelechargerView(APIView):
             logger.exception("Échec de lecture S3 (pièce %s)", piece.id)
             raise StockageIndisponible()
 
+        nom = unquote(objet.get("Metadata", {}).get("nom", f"piece-{piece.id}"))
+        donnees = b"".join(objet["Body"].iter_chunks(chunk_size=64 * 1024))
+        if hashlib.sha256(donnees).hexdigest() != piece.empreinte:
+            logger.error("Empreinte différente pour la pièce %s", piece.id)
+            journaliser(user, "telecharger", "piece_jointe", piece.id, False,
+                        {"regle": "empreinte_differente"})
+            raise EmpreinteInvalide()
+
         journaliser(user, "telecharger", "piece_jointe", piece.id, True,
                     {"dossier_id": autorise.dossier_id, "renseignement_id": autorise.id})
-
-        nom = unquote(objet.get("Metadata", {}).get("nom", f"piece-{piece.id}"))
-        reponse = StreamingHttpResponse(
-            _flux(objet["Body"], piece.empreinte, user, piece.id),
-            content_type=piece.type,
-        )
+        reponse = HttpResponse(donnees, content_type=piece.type)
         if piece.taille is not None:
             reponse["Content-Length"] = str(piece.taille)
         reponse["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(nom)}"

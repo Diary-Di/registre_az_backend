@@ -22,4 +22,5 @@ class MeView(APIView):
             "identifiant": user.identifiant,
             "roles": list(roles),
             "niveau_max": hab.niveau_max if hab else None,
+            "mfa_actif": user.mfa_actif,
         })

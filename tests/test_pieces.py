@@ -29,15 +29,25 @@ class _Corps:
 class FauxS3:
     def __init__(self):
         self.objets = {}
+        self.verrous_initiaux = {}
         self.panne = False
 
     def put_object(self, Bucket, Key, Body, ContentType=None, ObjectLockMode=None,
                    ObjectLockRetainUntilDate=None, Metadata=None, **_):
         if self.panne:
             raise ClientError({"Error": {"Code": "InternalError", "Message": "panne"}}, "PutObject")
-        self.objets[Key] = {"donnees": Body.read(), "mode": ObjectLockMode,
+        donnees = Body if isinstance(Body, bytes) else Body.read()
+        self.objets[Key] = {"donnees": donnees, "mode": ObjectLockMode,
                             "jusqu_a": ObjectLockRetainUntilDate,
                             "metadata": Metadata or {}, "type": ContentType}
+        self.verrous_initiaux[Key] = (ObjectLockMode, ObjectLockRetainUntilDate)
+
+    def put_object_retention(self, Bucket, Key, Retention):
+        self.objets[Key]["mode"] = Retention["Mode"]
+        self.objets[Key]["jusqu_a"] = Retention["RetainUntilDate"]
+
+    def delete_object(self, Bucket, Key):
+        self.objets.pop(Key, None)
 
     def get_object(self, Bucket, Key):
         objet = self.objets[Key]
@@ -68,6 +78,7 @@ def scene(monde, s3):
 
 def envoyer(monde, user, renseignement, source, contenu=CONTENU, nom="rapport.txt", **champs):
     fichier = SimpleUploadedFile(nom, contenu, content_type="text/plain")
+    champs.setdefault("empreinte", hashlib.sha256(contenu).hexdigest())
     return monde.client(user).post(
         f"/api/renseignements/{renseignement.id}/sources/{source.id}/pieces/",
         {"fichier": fichier, **champs}, format="multipart")
@@ -78,7 +89,9 @@ def telecharger(monde, user, piece_id):
 
 
 def octets(reponse):
-    return b"".join(reponse.streaming_content)
+    if getattr(reponse, "streaming", False):
+        return b"".join(reponse.streaming_content)
+    return reponse.content
 
 
 # --- Envoi ------------------------------------------------------------------
@@ -93,6 +106,9 @@ def test_envoi_calcule_le_sha256_et_stocke_en_worm(scene, s3):
     piece = PieceJointe.objects.get(pk=corps["id"])
     assert piece.empreinte == attendu and piece.niveau == renseignement.niveau
     objet = s3.objets[piece.objet_stockage]
+    mode_initial, fin_initiale = s3.verrous_initiaux[piece.objet_stockage]
+    assert mode_initial == "GOVERNANCE"
+    assert fin_initiale > timezone.now() + timedelta(hours=23)
     assert objet["donnees"] == CONTENU
     assert objet["mode"] == "COMPLIANCE"
     assert objet["jusqu_a"] > timezone.now() + timedelta(hours=1)
@@ -122,6 +138,13 @@ def test_fichier_manquant_vide_ou_trop_gros(scene, monkeypatch, s3):
     assert envoyer(monde, auteur, renseignement, source, contenu=b"").status_code == 400
     monkeypatch.setattr("apps.dossiers.views_pieces.TAILLE_MAX", 5)
     assert envoyer(monde, auteur, renseignement, source).status_code == 400
+    assert not PieceJointe.objects.exists() and not s3.objets
+
+
+def test_empreinte_client_invalide_et_type_mime_non_autorise(scene, s3):
+    monde, auteur, _, _, renseignement, source = scene
+    assert envoyer(monde, auteur, renseignement, source, empreinte="0" * 64).status_code == 400
+    assert envoyer(monde, auteur, renseignement, source, nom="piece.html").status_code == 400
     assert not PieceJointe.objects.exists() and not s3.objets
 
 
@@ -239,7 +262,8 @@ def test_une_empreinte_alteree_est_journalisee(scene, piece, s3):
     monde, auteur, *_ = scene
     (cle,) = s3.objets
     s3.objets[cle]["donnees"] = b"contenu falsifie par quelqu'un"
-    octets(telecharger(monde, auteur, piece))  # le flux est consommé en entier
+    reponse = telecharger(monde, auteur, piece)
+    assert reponse.status_code == 503
     assert JournalAcces.objects.filter(
         action="telecharger", resultat="refusé", contexte__regle="empreinte_differente",
         objet_id=piece).exists()

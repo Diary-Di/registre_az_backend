@@ -147,3 +147,17 @@ def test_habilitations_qui_se_chevauchent_refusees(monde):
     with interdit(), transaction.atomic():
         Habilitation.objects.create(
             utilisateur=user, niveau_max=3, debut=monde.maintenant, autorite="test")
+
+
+@pytest.mark.django_db
+def test_rls_est_active_sur_les_tables_metier():
+    with connection.cursor() as curseur:
+        curseur.execute("""
+            SELECT relname, relrowsecurity
+            FROM pg_class
+            WHERE relname IN ('dossier', 'renseignement', 'piece_jointe', 'version')
+        """)
+        lignes = dict(curseur.fetchall())
+    assert lignes
+    assert all(lignes.get(table) for table in (
+        "dossier", "renseignement", "piece_jointe", "version"))

@@ -16,7 +16,7 @@ def test_la_liste_masque_les_dossiers_inaccessibles(monde):
     monde.affecter(user, haut)
 
     corps = monde.client(user).get("/api/dossiers/").json()
-    assert [d["titre"] for d in corps] == ["Visible"]
+    assert [d["titre"] for d in corps["results"]] == ["Visible"]
 
 
 def test_detail_accessible(monde):
@@ -123,6 +123,24 @@ def test_ouverture_avec_compartiment_detenu(monde):
         dossier_id=reponse.json()["id"], compartiment=compartiment).exists()
 
 
+def test_ouverture_niveau_3_exige_un_compartiment_detenu(monde):
+    chef = monde.utilisateur("chef1", role="chef_cellule", niveau=3)
+    reponse = monde.client(chef).post(
+        "/api/dossiers/", {**CORPS, "niveau": 3}, format="json")
+    assert reponse.status_code == 403
+    assert not Dossier.objects.exists()
+
+
+def test_ouverture_niveau_4_est_bloquee_sans_circuit_d_approbation(monde):
+    chef = monde.utilisateur("chef1", role="chef_cellule", niveau=4)
+    compartiment = monde.compartiment("COMP-4", utilisateurs=[chef])
+    reponse = monde.client(chef).post(
+        "/api/dossiers/",
+        {**CORPS, "niveau": 4, "compartiments": [compartiment.code]}, format="json")
+    assert reponse.status_code == 403
+    assert not Dossier.objects.exists()
+
+
 def test_un_affecte_sans_le_compartiment_ne_voit_pas_le_dossier(monde):
     chef = monde.utilisateur("chef1", role="chef_cellule")
     analyste = monde.utilisateur("analyste1")
@@ -130,8 +148,8 @@ def test_un_affecte_sans_le_compartiment_ne_voit_pas_le_dossier(monde):
     monde.client(chef).post(
         "/api/dossiers/",
         {**CORPS, "compartiments": ["COMP-A"], "membres": ["analyste1"]}, format="json")
-    assert len(monde.client(chef).get("/api/dossiers/").json()) == 1
-    assert monde.client(analyste).get("/api/dossiers/").json() == []
+    assert len(monde.client(chef).get("/api/dossiers/").json()["results"]) == 1
+    assert monde.client(analyste).get("/api/dossiers/").json()["results"] == []
 
 
 def test_ouverture_validations_de_saisie(monde):

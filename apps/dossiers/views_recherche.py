@@ -4,6 +4,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.access.services import (
@@ -18,12 +19,15 @@ from apps.dossiers.serializers import RenseignementSerializer
 from apps.users.models import UtilisateurRole
 
 REFUS = "Accès refusé."
-LIMITE = 50
+LIMITE_PAR_DEFAUT = 25
+LIMITE_MAX = 100
 CONFIG = "french"
 
 
 class RechercheView(APIView):
     """
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "recherche"
     GET ?q=... : cherche dans le titre, le résumé, le contenu des versions,
     les titres de sources et les passages cités.
 
@@ -37,6 +41,15 @@ class RechercheView(APIView):
         texte = (request.query_params.get("q") or "").strip()
         if len(texte) < 2 or len(texte) > 200:
             raise ValidationError({"q": "La recherche doit contenir de 2 à 200 caractères."})
+        try:
+            limite = int(request.query_params.get("limit", LIMITE_PAR_DEFAUT))
+            offset = int(request.query_params.get("offset", 0))
+        except ValueError:
+            raise ValidationError({"pagination": "limit et offset doivent être des entiers."})
+        if not 1 <= limite <= LIMITE_MAX or offset < 0:
+            raise ValidationError(
+                {"pagination": f"limit doit être entre 1 et {LIMITE_MAX}, offset positif."}
+            )
 
         # Le rôle doit autoriser « rechercher » (condition 2)
         now = timezone.now()
@@ -67,12 +80,12 @@ class RechercheView(APIView):
             resultats = (
                 Renseignement.objects
                 .filter(dossier_id__in=list(dossiers), niveau__lte=plafond)
-                .filter(Q(statut__in=["soumis", "valide", "rejete"]) | Q(auteur=user))
+                .filter(Q(statut="valide") | Q(auteur=user))
                 .filter(Q(id__in=ids_fiche) | Q(id__in=ids_version) | Q(id__in=ids_source))
                 .order_by("-id")
             )
             total = resultats.count()
-            data = RenseignementSerializer(resultats[:LIMITE], many=True).data
+            data = RenseignementSerializer(resultats[offset:offset + limite], many=True).data
             for item in data:
                 item["dossier_titre"] = dossiers[item["dossier"]].titre
         else:
@@ -80,4 +93,8 @@ class RechercheView(APIView):
 
         journaliser(user, "rechercher", "recherche", None, True,
                     {"q": texte, "resultats": total})
-        return Response({"q": texte, "total": total, "resultats": list(data)})
+        suivant = offset + limite if offset + limite < total else None
+        return Response({
+            "q": texte, "total": total, "limit": limite, "offset": offset,
+            "next_offset": suivant, "resultats": list(data),
+        })

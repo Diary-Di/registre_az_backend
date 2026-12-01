@@ -16,10 +16,13 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from apps.access.views import CompartimentsDisponiblesView, MembresUniteView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('apps.users.urls')),
+    path('api/compartiments/', CompartimentsDisponiblesView.as_view()),
+    path('api/membres/', MembresUniteView.as_view()),
     path('api/dossiers/', include('apps.dossiers.urls')),
     path('api/renseignements/', include('apps.dossiers.urls_renseignements')),
 ]

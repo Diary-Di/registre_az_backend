@@ -28,21 +28,21 @@ def trouves(reponse):
 # --- Ce qui est cherché -----------------------------------------------------
 def test_recherche_dans_le_titre(scene):
     monde, chercheur, auteur, dossier = scene
-    r = monde.renseignement(dossier, auteur, statut="soumis", titre="Mouvement suspect au port")
-    monde.renseignement(dossier, auteur, statut="soumis", titre="Autre sujet")
+    r = monde.renseignement(dossier, auteur, statut="valide", titre="Mouvement suspect au port")
+    monde.renseignement(dossier, auteur, statut="valide", titre="Autre sujet")
     assert trouves(chercher(monde, chercheur, "port")) == [r.id]
 
 
 def test_recherche_dans_le_contenu_de_la_version(scene):
     monde, chercheur, auteur, dossier = scene
-    r = monde.renseignement(dossier, auteur, statut="soumis", contenu="Convoi observé de nuit")
+    r = monde.renseignement(dossier, auteur, statut="valide", contenu="Convoi observé de nuit")
     assert trouves(chercher(monde, chercheur, "convoi")) == [r.id]
 
 
 def test_recherche_dans_les_sources_et_les_passages(scene):
     monde, chercheur, auteur, dossier = scene
-    r1 = monde.renseignement(dossier, auteur, statut="soumis", titre="Fiche un")
-    r2 = monde.renseignement(dossier, auteur, statut="soumis", titre="Fiche deux")
+    r1 = monde.renseignement(dossier, auteur, statut="valide", titre="Fiche un")
+    r2 = monde.renseignement(dossier, auteur, statut="valide", titre="Fiche deux")
     s1 = Source.objects.create(titre="Rapport annuel")
     s2 = Source.objects.create(titre="Autre")
     RenseignementSource.objects.create(
@@ -56,8 +56,8 @@ def test_recherche_dans_les_sources_et_les_passages(scene):
 
 def test_syntaxe_d_exclusion(scene):
     monde, chercheur, auteur, dossier = scene
-    r1 = monde.renseignement(dossier, auteur, statut="soumis", titre="alpha beta")
-    monde.renseignement(dossier, auteur, statut="soumis", titre="alpha gamma")
+    r1 = monde.renseignement(dossier, auteur, statut="valide", titre="alpha beta")
+    monde.renseignement(dossier, auteur, statut="valide", titre="alpha gamma")
     assert trouves(chercher(monde, chercheur, "alpha -gamma")) == [r1.id]
 
 
@@ -69,7 +69,7 @@ def test_recherche_sans_resultat(scene):
 
 def test_resultat_porte_le_titre_du_dossier(scene):
     monde, chercheur, auteur, dossier = scene
-    monde.renseignement(dossier, auteur, statut="soumis", titre="Sujet précis")
+    monde.renseignement(dossier, auteur, statut="valide", titre="Sujet précis")
     assert chercher(monde, chercheur, "précis").json()["resultats"][0]["dossier_titre"] == "Dossier test"
 
 
@@ -85,7 +85,7 @@ def test_dossier_non_affecte_invisible(scene):
     monde, chercheur, auteur, _ = scene
     ailleurs = monde.dossier(titre="Ailleurs")
     monde.affecter(auteur, ailleurs)
-    monde.renseignement(ailleurs, auteur, statut="soumis", titre="Secret ailleurs")
+    monde.renseignement(ailleurs, auteur, statut="valide", titre="Secret ailleurs")
     corps = chercher(monde, chercheur, "secret").json()
     assert corps["total"] == 0 and corps["resultats"] == []
 
@@ -96,7 +96,7 @@ def test_dossier_compartimente_invisible_sans_le_compartiment(scene):
     monde.affecter(chercheur, reserve)
     monde.affecter(auteur, reserve)
     monde.compartiment("COMP-A", dossier=reserve, utilisateurs=[auteur])
-    monde.renseignement(reserve, auteur, statut="soumis", titre="Secret compartiment")
+    monde.renseignement(reserve, auteur, statut="valide", titre="Secret compartiment")
     assert chercher(monde, chercheur, "secret").json()["total"] == 0
 
 
@@ -107,7 +107,7 @@ def test_dossier_bloque_ou_archive_invisible(scene):
     for d in (bloque, archive):
         monde.affecter(chercheur, d)
         monde.affecter(auteur, d)
-        monde.renseignement(d, auteur, statut="soumis", titre="Secret fermé")
+        monde.renseignement(d, auteur, statut="valide", titre="Secret fermé")
     monde.bloquer(bloque, decideur=auteur)
     assert chercher(monde, chercheur, "secret").json()["total"] == 0
 
@@ -119,24 +119,33 @@ def test_brouillon_d_un_autre_invisible_le_sien_visible(scene):
     assert trouves(chercher(monde, auteur, "zebra")) == [r.id]
 
 
+@pytest.mark.parametrize("statut", ["soumis", "rejete"])
+def test_renseignement_non_valide_invisible_sauf_pour_son_auteur(scene, statut):
+    monde, chercheur, auteur, dossier = scene
+    r = monde.renseignement(dossier, auteur, statut=statut, titre="Confidentiel non validé")
+    assert chercher(monde, chercheur, "confidentiel").json()["total"] == 0
+    assert trouves(chercher(monde, auteur, "confidentiel")) == [r.id]
+
+
 def test_niveau_superieur_a_l_habilitation_invisible(monde):
     haut = monde.utilisateur("haut", niveau=3)
     bas = monde.utilisateur("bas", niveau=1)
     dossier = monde.dossier(niveau=1)
     monde.affecter(haut, dossier)
     monde.affecter(bas, dossier)
-    monde.renseignement(dossier, haut, statut="soumis", niveau=3, titre="Secret niveau trois")
+    monde.compartiment("COMP-C", dossier=dossier, utilisateurs=[haut])
+    monde.renseignement(dossier, haut, statut="valide", niveau=3, titre="Secret niveau trois")
     assert chercher(monde, bas, "secret").json()["total"] == 0
     assert chercher(monde, haut, "secret").json()["total"] == 1
 
 
 def test_le_total_ne_compte_que_le_corpus_autorise(scene):
     monde, chercheur, auteur, dossier = scene
-    permis = monde.renseignement(dossier, auteur, statut="soumis", titre="Mot clé unique")
+    permis = monde.renseignement(dossier, auteur, statut="valide", titre="Mot clé unique")
     interdit = monde.dossier(titre="Interdit")
     monde.affecter(auteur, interdit)
-    monde.renseignement(interdit, auteur, statut="soumis", titre="Mot clé unique")
-    monde.renseignement(interdit, auteur, statut="soumis", titre="Mot clé unique encore")
+    monde.renseignement(interdit, auteur, statut="valide", titre="Mot clé unique")
+    monde.renseignement(interdit, auteur, statut="valide", titre="Mot clé unique encore")
     corps = chercher(monde, chercheur, "unique").json()
     assert corps["total"] == 1 and [r["id"] for r in corps["resultats"]] == [permis.id]
 
@@ -151,7 +160,7 @@ def test_un_role_sans_droit_de_recherche_est_refuse(monde):
 
 def test_chaque_recherche_est_journalisee(scene):
     monde, chercheur, auteur, dossier = scene
-    monde.renseignement(dossier, auteur, statut="soumis", titre="Zebra rayé")
+    monde.renseignement(dossier, auteur, statut="valide", titre="Zebra rayé")
     chercher(monde, chercheur, "zebra")
     chercher(monde, chercheur, "inconnu")
     lignes = list(JournalAcces.objects.filter(

@@ -46,7 +46,9 @@ class DossierCollectionView(DossierListView):
         # Membres à affecter (après le contrôle d'accès : pas d'énumération de comptes)
         identifiants = set(d["membres"])
         membres = list(Utilisateur.objects.filter(identifiant__in=identifiants))
-        if len(membres) != len(identifiants) or not all(m.is_active for m in membres):
+        if len(membres) != len(identifiants) or not all(
+            m.is_active and m.unite_id == user.unite_id for m in membres
+        ):
             raise ValidationError({"membres": "Un ou plusieurs membres sont introuvables ou inactifs."})
 
         now = timezone.now()

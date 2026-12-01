@@ -3,6 +3,7 @@ from django.db.models import Q
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -67,7 +68,11 @@ class RenseignementListCreateView(APIView):
             .filter(Q(statut__in=["soumis", "valide", "rejete"]) | Q(auteur=request.user))
             .order_by("id")
         )
-        return Response(RenseignementSerializer(renseignements, many=True).data)
+        paginator = LimitOffsetPagination()
+        page = paginator.paginate_queryset(renseignements, request, view=self)
+        return paginator.get_paginated_response(
+            RenseignementSerializer(page, many=True).data
+        )
 
     def post(self, request, dossier_id):
         # Pas de @transaction.atomic sur toute la vue : un refus lève une

@@ -5,6 +5,7 @@ toutes par evaluer_acces().
 """
 from django.db.models import Q
 from django.utils import timezone
+from collections import defaultdict
 
 from apps.access.models import (
     AffectationDossier,
@@ -45,56 +46,85 @@ def _en_cours(now):
     return Q(debut__lte=now) & (Q(fin__isnull=True) | Q(fin__gt=now))
 
 
-def niveau_habilitation(user):
+def niveau_habilitation(user, now=None):
     """Niveau d'habilitation maximal en vigueur, ou None si aucune."""
+    now = now or timezone.now()
     hab = (
-        Habilitation.objects.filter(_en_cours(timezone.now()), utilisateur=user)
+        Habilitation.objects.filter(_en_cours(now), utilisateur=user)
         .order_by("-niveau_max")
         .first()
     )
     return hab.niveau_max if hab else None
 
 
-def evaluer_acces(user, dossier, action, niveau_objet=None):
+def evaluer_acces(user, dossier, action, niveau_objet=None, contexte=None):
     """Lève Refus si l'une des 7 conditions échoue, sinon retourne None."""
-    now = timezone.now()
+    now = contexte["now"] if contexte is not None else timezone.now()
     niveau = max(dossier.niveau, niveau_objet or 0)
 
     # 1. Compte actif
     if not user.is_active:
         raise Refus(1, "compte inactif")
 
-    # 2. Rôle autorisant l'action
-    codes = set(
-        UtilisateurRole.objects.filter(_en_cours(now), utilisateur=user)
-        .values_list("role__code", flat=True)
+    # Organismes hébergés distincts : l'affectation ne peut pas franchir ce périmètre.
+    organisme_user = (
+        contexte["organisme_id"] if contexte is not None else user.unite.organisme_id
     )
+    if organisme_user != dossier.unite.organisme_id:
+        raise Refus(8, "organismes incompatibles")
+
+    # 2. Rôle autorisant l'action
+    codes = None
+    if contexte is not None:
+        codes = contexte["roles"]
+    else:
+        codes = set(
+            UtilisateurRole.objects.filter(_en_cours(now), utilisateur=user)
+            .values_list("role__code", flat=True)
+        )
     if not any(action in ROLE_ACTIONS.get(code, ()) for code in codes):
         raise Refus(2, "aucun rôle n'autorise cette action")
 
     # 3. Habilitation >= niveau de l'objet
-    plafond = niveau_habilitation(user)
+    plafond = contexte["plafond"] if contexte is not None else niveau_habilitation(user, now)
     if plafond is None or plafond < niveau:
         raise Refus(3, "habilitation insuffisante")
 
-    # 4. Compartiments compatibles (sans objet si le dossier n'en a pas)
-    comp_dossier = set(
-        DossierCompartiment.objects.filter(dossier=dossier)
-        .values_list("compartiment_id", flat=True)
+    # 4. Les niveaux confidentiels exigent au moins un compartiment commun.
+    comp_dossier = (
+        contexte["dossier_compartiments"].get(dossier.id, set())
+        if contexte is not None
+        else set(DossierCompartiment.objects.filter(dossier=dossier)
+                 .values_list("compartiment_id", flat=True))
     )
-    if comp_dossier and not UtilisateurCompartiment.objects.filter(
-        _en_cours(now), utilisateur=user, compartiment_id__in=comp_dossier
-    ).exists():
+    if niveau >= 3 and not comp_dossier:
+        raise Refus(4, "compartiment obligatoire")
+    compartiments_user = (
+        contexte["compartiments"] if contexte is not None else None
+    )
+    if comp_dossier and not (
+        bool(comp_dossier & compartiments_user)
+        if compartiments_user is not None
+        else UtilisateurCompartiment.objects.filter(
+            _en_cours(now), utilisateur=user, compartiment_id__in=comp_dossier
+        ).exists()
+    ):
         raise Refus(4, "compartiments incompatibles")
 
-    # 5. Affectation ou autorisation nominative
-    affecte = AffectationDossier.objects.filter(
-        _en_cours(now), utilisateur=user, dossier=dossier
-    ).exists()
-    autorise = AutorisationDossier.objects.filter(
-        utilisateur=user, dossier=dossier, expiration__gt=now
-    ).exists()
-    if not (affecte or autorise):
+    # 5. Le niveau 4 nécessite toujours une autorisation nominative approuvée.
+    if contexte is not None:
+        affecte = dossier.id in contexte["affectations"]
+        autorise = dossier.id in contexte["autorisations"]
+    else:
+        affecte = AffectationDossier.objects.filter(
+            _en_cours(now), utilisateur=user, dossier=dossier
+        ).exists()
+        autorise = AutorisationDossier.objects.filter(
+            utilisateur=user, dossier=dossier, expiration__gt=now
+        ).exists()
+    if niveau >= 4 and not autorise:
+        raise Refus(5, "autorisation nominative requise")
+    if niveau < 4 and not (affecte or autorise):
         raise Refus(5, "ni affectation ni autorisation nominative")
 
     # 6. État du dossier
@@ -102,7 +132,12 @@ def evaluer_acces(user, dossier, action, niveau_objet=None):
         raise Refus(6, "dossier non actif")
 
     # 7. Absence de blocage
-    if Blocage.objects.filter(_en_cours(now), dossier=dossier).exists():
+    bloque = (
+        dossier.id in contexte["blocages"]
+        if contexte is not None
+        else Blocage.objects.filter(_en_cours(now), dossier=dossier).exists()
+    )
+    if bloque:
         raise Refus(7, "dossier bloqué")
 
 
@@ -147,11 +182,43 @@ def dossiers_accessibles(user, action="lire"):
         AutorisationDossier.objects.filter(utilisateur=user, expiration__gt=now)
         .values_list("dossier_id", flat=True)
     )
-    ids = []
-    for dossier in Dossier.objects.filter(id__in=candidats):
+    dossiers = list(Dossier.objects.filter(id__in=candidats).select_related("unite"))
+    if not dossiers:
+        return Dossier.objects.none()
+    ids = [dossier.id for dossier in dossiers]
+    contexte = {
+        "now": now,
+        "organisme_id": user.unite.organisme_id,
+        "roles": set(
+            UtilisateurRole.objects.filter(_en_cours(now), utilisateur=user)
+            .values_list("role__code", flat=True)
+        ),
+        "plafond": niveau_habilitation(user, now),
+        "compartiments": set(
+            UtilisateurCompartiment.objects.filter(_en_cours(now), utilisateur=user)
+            .values_list("compartiment_id", flat=True)
+        ),
+        "dossier_compartiments": defaultdict(set),
+        "affectations": set(AffectationDossier.objects.filter(
+            _en_cours(now), utilisateur=user, dossier_id__in=ids
+        ).values_list("dossier_id", flat=True)),
+        "autorisations": set(AutorisationDossier.objects.filter(
+            utilisateur=user, expiration__gt=now, dossier_id__in=ids
+        ).values_list("dossier_id", flat=True)),
+        "blocages": set(Blocage.objects.filter(
+            _en_cours(now), dossier_id__in=ids
+        ).values_list("dossier_id", flat=True)),
+    }
+    for dossier_id, compartiment_id in DossierCompartiment.objects.filter(
+        dossier_id__in=ids
+    ).values_list("dossier_id", "compartiment_id"):
+        contexte["dossier_compartiments"][dossier_id].add(compartiment_id)
+
+    accessibles = []
+    for dossier in dossiers:
         try:
-            evaluer_acces(user, dossier, action)
-            ids.append(dossier.id)
+            evaluer_acces(user, dossier, action, contexte=contexte)
+            accessibles.append(dossier.id)
         except Refus:
             pass
-    return Dossier.objects.filter(id__in=ids)
+    return Dossier.objects.filter(id__in=accessibles)

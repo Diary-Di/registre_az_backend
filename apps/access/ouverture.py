@@ -33,6 +33,14 @@ def evaluer_ouverture(user, niveau, compartiment_ids):
     if plafond is None or plafond < niveau:
         raise Refus(3, "habilitation insuffisante")
 
+    # Aucun circuit d'approbation de niveau 4 n'étant disponible, ne pas
+    # créer un dossier dont l'autorisation nominative ne pourrait être tracée.
+    if niveau >= 4:
+        raise Refus(5, "approbation nominative requise")
+
+    if niveau >= 3 and not compartiment_ids:
+        raise Refus(4, "compartiment obligatoire")
+
     # 4. On n'attache pas un compartiment qu'on ne détient pas soi-même
     if compartiment_ids:
         detenus = set(

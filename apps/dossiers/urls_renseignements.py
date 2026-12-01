@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .views_cycle import SoumettreView, ValiderView
+from .views_cycle import RenseignementModifierView, SoumettreView, ValiderView
 from .views_detail import RenseignementDetailView, SourceCreateView
 from .views_liste import AValiderListView
 from .views_pieces import PieceCreateView, PieceTelechargerView

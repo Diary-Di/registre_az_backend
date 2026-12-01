@@ -23,7 +23,7 @@ def creer(monde, user, dossier_id, **corps):
 
 
 def ids(reponse):
-    return [r["id"] for r in reponse.json()]
+    return [r["id"] for r in reponse.json()["results"]]
 
 
 # --- Création ---------------------------------------------------------------

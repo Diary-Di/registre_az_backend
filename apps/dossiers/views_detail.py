@@ -4,7 +4,6 @@ from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from apps.access.services import journaliser, niveau_habilitation, verifier_acces
 from apps.dossiers.models import (
@@ -16,7 +15,12 @@ from apps.dossiers.models import (
     Version,
 )
 from apps.dossiers.serializers import RenseignementSerializer
-from apps.dossiers.views_cycle import REFUS, Conflit, _CycleView
+from apps.dossiers.views_cycle import (
+    REFUS,
+    Conflit,
+    RenseignementModifierView,
+    _CycleView,
+)
 
 
 class SourceCreateSerializer(serializers.Serializer):
@@ -85,7 +89,7 @@ class SourceCreateView(_CycleView):
         return Response(_payload_source(source, liaison), status=status.HTTP_201_CREATED)
 
 
-class RenseignementDetailView(APIView):
+class RenseignementDetailView(RenseignementModifierView):
     """Consultation d'un renseignement : journalisée, 7 conditions + brouillon privé."""
 
     def get(self, request, pk):
@@ -118,6 +122,16 @@ class RenseignementDetailView(APIView):
             "auteur": version.auteur_id,
             "horodatage": version.horodatage,
         }
+        data["versions"] = [
+            {
+                "numero": v.numero,
+                "contenu": v.contenu,
+                "motif": v.motif,
+                "auteur": v.auteur_id,
+                "horodatage": v.horodatage,
+            }
+            for v in Version.objects.filter(renseignement=r).order_by("-numero")
+        ]
         plafond = niveau_habilitation(request.user)
         data["sources"] = []
         for liaison in liaisons:
@@ -136,4 +150,13 @@ class RenseignementDetailView(APIView):
             "date": validation.date,
             "commentaire": validation.commentaire,
         }
+        data["validations"] = [
+            {
+                "decision": v.decision,
+                "reviseur": v.reviseur_id,
+                "date": v.date,
+                "commentaire": v.commentaire,
+            }
+            for v in Validation.objects.filter(renseignement=r).order_by("-id")
+        ]
         return Response(data)

@@ -8,7 +8,8 @@ from apps.users.models import Utilisateur
 
 
 @pytest.mark.django_db
-def test_seed_creates_demo_data_matching_schema():
+def test_seed_creates_demo_data_matching_schema(monkeypatch):
+    monkeypatch.setenv("AZ_DEMO_PASSWORD", "MotDePasseDemo-Test-2026!")
     call_command("seed_roles")
     call_command("seed")
 

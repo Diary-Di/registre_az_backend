@@ -1,5 +1,7 @@
 from datetime import date, timedelta
+import os
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.hashers import make_password
 from django.db import connection, transaction
@@ -82,7 +84,7 @@ class Command(BaseCommand):
         Les mots de passe sont stockés sous forme de hash Django.
         """
 
-        password_hash = make_password("AzDemo2026!")
+        password_hash = make_password(self.demo_password)
 
         users_data = [
             ("admin.az", units["Direction Générale"], "actif", True),
@@ -90,7 +92,7 @@ class Command(BaseCommand):
             ("directeur02", units["Direction Générale"], "actif", True),
             ("analyste01", units["Service Renseignement"], "actif", True),
             ("analyste02", units["Service Renseignement"], "actif", False),
-            ("securite01", units["Service Sécurité"], "actif", True),
+            ("securite01", units["Service Sécurité"], "actif", False),
             ("agent01", units["Service Administration"], "actif", False),
             ("agent02", units["Service Administration"], "actif", False),
         ]
@@ -924,6 +926,13 @@ class Command(BaseCommand):
             )
 
     def handle(self, *_args, **options):
+        if not settings.DEBUG:
+            raise CommandError("Le seed de démonstration est interdit hors DEBUG.")
+        self.demo_password = os.getenv("AZ_DEMO_PASSWORD")
+        if not self.demo_password:
+            raise CommandError(
+                "Définissez AZ_DEMO_PASSWORD avant de créer les comptes de démonstration."
+            )
         if options["clear"]:
             raise CommandError(
                 "Impossible d'effacer le seed : les pièces jointes, validations "
@@ -1092,30 +1101,7 @@ class Command(BaseCommand):
                 self.stdout.write("")
 
                 self.stdout.write(
-                    "Comptes de démonstration :"
-                )
-
-                self.stdout.write(
-                    "  admin.az     / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  directeur    / AzDemo2026!"
-                    "  directeur02  / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  analyste01   / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  analyste02   / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  securite01   / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  agent01      / AzDemo2026!"
-                )
-                self.stdout.write(
-                    "  agent02      / AzDemo2026!"
+                    "Le mot de passe de démonstration est celui défini dans AZ_DEMO_PASSWORD."
                 )
 
         except Exception as exc:

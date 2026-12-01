@@ -137,3 +137,9 @@ def monde(db):
 def hacheur_rapide(settings):
     """Hachage MD5 en test uniquement : set_password() devient instantané."""
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+    settings.DEBUG = True
+    settings.ALLOWED_HOSTS = ["testserver", "localhost"]
+    settings.SECURE_SSL_REDIRECT = False
+    settings.SECURE_HSTS_SECONDS = 0
+    from django.core.cache import cache
+    cache.clear()

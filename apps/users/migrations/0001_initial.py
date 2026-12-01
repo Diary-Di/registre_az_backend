@@ -18,6 +18,7 @@ class Migration(migrations.Migration):
                 ('identifiant', models.TextField(unique=True)),
                 ('statut', models.TextField()),
                 ('mfa_actif', models.BooleanField(db_default=False)),
+                ('mfa_secret', models.TextField(blank=True, null=True)),
                 ('date_fin', models.DateField(blank=True, null=True)),
             ],
             options={

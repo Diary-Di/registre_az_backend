@@ -1,6 +1,13 @@
 """Cycle de vie d'un renseignement et séparation des tâches."""
 from apps.access.models import JournalAcces
-from apps.dossiers.models import Renseignement, Validation
+from apps.dossiers.models import (
+    PieceJointe,
+    Renseignement,
+    RenseignementSource,
+    Source,
+    Validation,
+    Version,
+)
 
 
 def preparer(monde, statut="brouillon"):
@@ -13,6 +20,15 @@ def preparer(monde, statut="brouillon"):
     return auteur, chef, renseignement
 
 
+def ajouter_preuve(monde, renseignement, passage="Citation vérifiable"):
+    source = Source.objects.create(titre="Source de test")
+    RenseignementSource.objects.create(
+        renseignement=renseignement, source=source, passage=passage)
+    PieceJointe.objects.create(
+        source=source, objet_stockage="test/objet", empreinte="a" * 64,
+        type="text/plain", niveau=renseignement.niveau, taille=1)
+
+
 def statut(renseignement):
     return Renseignement.objects.get(pk=renseignement.pk).statut
 
@@ -20,6 +36,7 @@ def statut(renseignement):
 # --- Soumission -------------------------------------------------------------
 def test_l_auteur_soumet_son_brouillon(monde):
     auteur, _, r = preparer(monde)
+    ajouter_preuve(monde, r)
     reponse = monde.client(auteur).post(f"/api/renseignements/{r.id}/soumettre/")
     assert reponse.status_code == 200
     assert statut(r) == "soumis"
@@ -36,9 +53,25 @@ def test_un_autre_ne_peut_pas_soumettre(monde):
 
 def test_double_soumission_donne_409(monde):
     auteur, _, r = preparer(monde)
+    ajouter_preuve(monde, r)
     client = monde.client(auteur)
     client.post(f"/api/renseignements/{r.id}/soumettre/")
     assert client.post(f"/api/renseignements/{r.id}/soumettre/").status_code == 409
+
+
+def test_soumission_sans_source_ni_piece_est_refusee(monde):
+    auteur, _, r = preparer(monde)
+    reponse = monde.client(auteur).post(f"/api/renseignements/{r.id}/soumettre/")
+    assert reponse.status_code == 400
+    assert statut(r) == "brouillon"
+
+
+def test_soumission_sans_piece_est_refusee(monde):
+    auteur, _, r = preparer(monde)
+    source = Source.objects.create(titre="Source sans pièce")
+    RenseignementSource.objects.create(renseignement=r, source=source, passage="Citation")
+    reponse = monde.client(auteur).post(f"/api/renseignements/{r.id}/soumettre/")
+    assert reponse.status_code == 400
 
 
 # --- Validation -------------------------------------------------------------
@@ -61,6 +94,42 @@ def test_le_reviseur_rejette_avec_commentaire(monde):
         {"decision": "rejet", "commentaire": "Source insuffisante"}, format="json")
     assert reponse.status_code == 200
     assert statut(r) == "rejete"
+
+
+def test_le_reviseur_demande_une_correction_distincte_du_rejet(monde):
+    _, chef, r = preparer(monde, statut="soumis")
+    reponse = monde.client(chef).post(
+        f"/api/renseignements/{r.id}/valider/",
+        {"decision": "correction", "commentaire": "Préciser la date"},
+        format="json")
+    assert reponse.status_code == 200
+    assert statut(r) == "brouillon"
+    assert Validation.objects.get(renseignement=r).decision == "correction"
+
+
+def test_auteur_corrige_un_rejet_en_creant_une_nouvelle_version(monde):
+    auteur, chef, r = preparer(monde, statut="soumis")
+    monde.client(chef).post(
+        f"/api/renseignements/{r.id}/valider/",
+        {"decision": "rejet", "commentaire": "Source non probante"}, format="json")
+    reponse = monde.client(auteur).patch(
+        f"/api/renseignements/{r.id}/",
+        {"motif": "Nouvelle source vérifiée", "contenu": "Version corrigée",
+         "titre": "Renseignement corrigé"},
+        format="json")
+    assert reponse.status_code == 200
+    assert statut(r) == "brouillon"
+    versions = list(Version.objects.filter(renseignement=r).order_by("numero"))
+    assert [version.numero for version in versions] == [1, 2]
+    assert versions[-1].contenu == "Version corrigée"
+
+
+def test_validation_sans_version_retourne_409(monde):
+    auteur, chef, r = preparer(monde, statut="soumis")
+    Version.objects.filter(renseignement=r).delete()
+    reponse = monde.client(chef).post(
+        f"/api/renseignements/{r.id}/valider/", {"decision": "accepte"}, format="json")
+    assert reponse.status_code == 409
 
 
 def test_un_rejet_exige_un_commentaire(monde):
@@ -137,10 +206,12 @@ def test_liste_a_valider(monde):
     ailleurs = monde.dossier(titre="non affecte")
     monde.renseignement(ailleurs, auteur, statut="soumis", titre="dossier inaccessible")
 
-    titres = [x["titre"] for x in monde.client(chef).get("/api/renseignements/a-valider/").json()]
+    titres = [x["titre"] for x in monde.client(chef).get(
+        "/api/renseignements/a-valider/").json()["results"]]
     assert titres == ["Renseignement test"]
 
 
 def test_liste_a_valider_vide_pour_un_analyste(monde):
     auteur, _, _ = preparer(monde, statut="soumis")
-    assert monde.client(auteur).get("/api/renseignements/a-valider/").json() == []
+    assert monde.client(auteur).get(
+        "/api/renseignements/a-valider/").json()["results"] == []
