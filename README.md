@@ -50,7 +50,7 @@ python -m pytest
 python manage.py check --deploy
 ```
 
-Les tests utilisent PostgreSQL et un faux client S3 en mémoire; ils ne modifient pas le bucket. Le test d'intégration de connexion bascule vers `SET ROLE az_app` si ce rôle est provisionné et accessible au compte PostgreSQL des tests; il est ignoré sinon. Une pièce reçoit d'abord une rétention `GOVERNANCE` d'un jour, puis la rétention finale `COMPLIANCE` est appliquée à sa version exacte **avant** l'insertion de la pièce et de son journal en base. Si cette étape échoue, l'API tente de supprimer la version temporaire avec `BypassGovernanceRetention` et son `VersionId`; accordez au rôle S3 `s3:BypassGovernanceRetention` et `s3:DeleteObjectVersion` pour que ce nettoyage réussisse. En cas d'échec de suppression, l'objet peut rester verrouillé jusqu'à l'expiration de sa rétention effective, et l'erreur est journalisée. Si l'enregistrement DB échoue après l'application de la rétention finale, un objet WORM orphelin peut rester jusqu'à la fin de sa rétention; cet échec est aussi journalisé. Dans ces cas, aucune pièce n'est enregistrée ni signalée comme créée.
+Les tests utilisent PostgreSQL et un faux client S3 en mémoire; ils ne modifient pas le bucket. Le test d'intégration de connexion bascule vers `SET ROLE az_app` si ce rôle est provisionné et accessible au compte PostgreSQL des tests; il est ignoré sinon. Chaque pièce reçoit sa rétention finale `COMPLIANCE`, configurée par `S3_RETENTION_JOURS`, dès son envoi S3 et avant l'insertion de la pièce et de son journal en base. Si l'enregistrement DB échoue ensuite, un objet WORM orphelin peut rester jusqu'à la fin de sa rétention; cet échec est journalisé. Aucune pièce n'est alors enregistrée ni signalée comme créée.
 
 ## Authentification et MFA
 

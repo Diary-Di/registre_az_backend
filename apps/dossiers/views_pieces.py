@@ -128,46 +128,18 @@ class PieceCreateView(_CycleView):
         cle = f"dossier-{renseignement.dossier_id}/renseignement-{renseignement.id}/{uuid.uuid4().hex}"
         stockage = client_s3()
         try:
-            objet = stockage.put_object(
+            stockage.put_object(
                 Bucket=settings.S3_BUCKET,
                 Key=cle,
                 Body=contenu,
                 ContentType=type_mime,
-                ObjectLockMode="GOVERNANCE",
-                ObjectLockRetainUntilDate=timezone.now() + timedelta(days=1),
+                ObjectLockMode="COMPLIANCE",
+                ObjectLockRetainUntilDate=timezone.now()
+                + timedelta(days=settings.S3_RETENTION_JOURS),
                 Metadata={"sha256": empreinte, "nom": quote(fichier.name or "piece")},
             )
         except (ClientError, BotoCoreError):
             logger.exception("Échec de l'envoi S3 (clé %s)", cle)
-            raise StockageIndisponible()
-
-        version_id = objet.get("VersionId")
-        try:
-            retention = {
-                "Bucket": settings.S3_BUCKET,
-                "Key": cle,
-                "Retention": {
-                    "Mode": "COMPLIANCE",
-                    "RetainUntilDate": timezone.now()
-                    + timedelta(days=settings.S3_RETENTION_JOURS),
-                },
-            }
-            if version_id is not None:
-                retention["VersionId"] = version_id
-            stockage.put_object_retention(**retention)
-        except (ClientError, BotoCoreError):
-            logger.exception("Échec de l'application de la rétention WORM (clé %s)", cle)
-            suppression = {
-                "Bucket": settings.S3_BUCKET,
-                "Key": cle,
-                "BypassGovernanceRetention": True,
-            }
-            if version_id is not None:
-                suppression["VersionId"] = version_id
-            try:
-                stockage.delete_object(**suppression)
-            except (ClientError, BotoCoreError):
-                logger.exception("Impossible de supprimer l'objet S3 temporaire protégé %s", cle)
             raise StockageIndisponible()
 
         enregistre = False

@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 from botocore.exceptions import ClientError
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
@@ -30,10 +31,7 @@ class FauxS3:
     def __init__(self):
         self.objets = {}
         self.verrous_initiaux = {}
-        self.versions_retention = []
-        self.suppressions = []
         self.panne = False
-        self.panne_retention = False
 
     def put_object(self, Bucket, Key, Body, ContentType=None, ObjectLockMode=None,
                    ObjectLockRetainUntilDate=None, Metadata=None, **_):
@@ -45,28 +43,6 @@ class FauxS3:
                             "metadata": Metadata or {}, "type": ContentType}
         self.verrous_initiaux[Key] = (ObjectLockMode, ObjectLockRetainUntilDate)
         return {"VersionId": "version-1"}
-
-    def put_object_retention(self, Bucket, Key, Retention, VersionId=None):
-        self.versions_retention.append(VersionId)
-        if self.panne_retention:
-            raise ClientError(
-                {"Error": {"Code": "InternalError", "Message": "panne"}}, "PutObjectRetention")
-        self.objets[Key]["mode"] = Retention["Mode"]
-        self.objets[Key]["jusqu_a"] = Retention["RetainUntilDate"]
-        self.objets[Key]["version"] = VersionId
-
-    def delete_object(
-            self, Bucket, Key, BypassGovernanceRetention=False, VersionId=None):
-        self.suppressions.append({
-            "Bucket": Bucket,
-            "Key": Key,
-            "BypassGovernanceRetention": BypassGovernanceRetention,
-            "VersionId": VersionId,
-        })
-        if not BypassGovernanceRetention or VersionId != "version-1":
-            raise ClientError(
-                {"Error": {"Code": "AccessDenied", "Message": "verrou"}}, "DeleteObject")
-        self.objets.pop(Key, None)
 
     def get_object(self, Bucket, Key):
         objet = self.objets[Key]
@@ -127,14 +103,12 @@ def test_envoi_calcule_le_sha256_et_stocke_en_worm(scene, s3):
     piece = PieceJointe.objects.get(pk=corps["id"])
     assert piece.empreinte == attendu and piece.niveau == renseignement.niveau
     objet = s3.objets[piece.objet_stockage]
-    mode_initial, fin_initiale = s3.verrous_initiaux[piece.objet_stockage]
-    assert mode_initial == "GOVERNANCE"
-    assert fin_initiale > timezone.now() + timedelta(hours=23)
+    mode, fin = s3.verrous_initiaux[piece.objet_stockage]
+    assert mode == "COMPLIANCE"
+    assert fin > timezone.now() + timedelta(days=settings.S3_RETENTION_JOURS) - timedelta(minutes=1)
     assert objet["donnees"] == CONTENU
     assert objet["mode"] == "COMPLIANCE"
-    assert objet["version"] == "version-1"
-    assert s3.versions_retention == ["version-1"]
-    assert objet["jusqu_a"] > timezone.now() + timedelta(hours=1)
+    assert objet["jusqu_a"] == fin
     assert objet["metadata"]["sha256"] == attendu
 
 
@@ -230,23 +204,6 @@ def test_panne_du_stockage_n_enregistre_rien(scene, s3):
     s3.panne = True
     assert envoyer(monde, auteur, renseignement, source).status_code == 503
     assert not PieceJointe.objects.exists()
-
-
-def test_echec_retention_finale_ne_cree_pas_de_piece_et_supprime_la_version(scene, s3):
-    monde, auteur, _, _, renseignement, source = scene
-    s3.panne_retention = True
-    reponse = envoyer(monde, auteur, renseignement, source)
-    assert reponse.status_code == 503
-    assert not PieceJointe.objects.exists()
-    assert not s3.objets
-    assert len(s3.suppressions) == 1
-    assert s3.suppressions[0]["BypassGovernanceRetention"]
-    assert s3.suppressions[0]["VersionId"] == "version-1"
-
-    s3.panne_retention = False
-    reponse = envoyer(monde, auteur, renseignement, source)
-    assert reponse.status_code == 201
-    assert PieceJointe.objects.count() == 1
 
 
 # --- Téléchargement ---------------------------------------------------------
