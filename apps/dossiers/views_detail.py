@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from apps.access.services import journaliser, niveau_habilitation, verifier_acces
 from apps.dossiers.models import (
+    Diffusion,
     PieceJointe,
     Renseignement,
     RenseignementSource,
@@ -160,3 +161,53 @@ class RenseignementDetailView(RenseignementModifierView):
             for v in Validation.objects.filter(renseignement=r).order_by("-id")
         ]
         return Response(data)
+
+
+class RenseignementExporterView(_CycleView):
+    """Export réglementé d'une version figée."""
+    action_az = "exporter"
+
+    def post(self, request, pk):
+        class ExportSerializer(serializers.Serializer):
+            destinataire = serializers.CharField()
+            motif = serializers.CharField()
+            canal = serializers.CharField(required=False, allow_blank=True)
+
+        entree = ExportSerializer(data=request.data)
+        entree.is_valid(raise_exception=True)
+        d = entree.validated_data
+        if not d["destinataire"].strip() or not d["motif"].strip():
+            raise serializers.ValidationError(
+                {"motif": "Le destinataire et le motif sont obligatoires."}
+            )
+        r = Renseignement.objects.select_related("dossier").filter(pk=pk).first()
+        if r is None:
+            raise PermissionDenied(REFUS)
+        if r.statut != "valide":
+            raise Conflit("Seule une fiche validée peut être exportée.")
+        if not verifier_acces(request.user, r.dossier, "exporter",
+                              type_objet="renseignement", objet_id=r.id,
+                              niveau_objet=r.niveau):
+            raise PermissionDenied(REFUS)
+        version = Version.objects.filter(renseignement=r).order_by("-numero").first()
+        if version is None:
+            raise Conflit("Aucune version figée n'est disponible.")
+        diffusion = Diffusion.objects.create(
+            renseignement=r,
+            version=version,
+            destinataire=d["destinataire"].strip(),
+            canal=d.get("canal") or "interface_web",
+            motif=d["motif"].strip(),
+        )
+        journaliser(request.user, "export", "renseignement", r.id, True,
+                    {"dossier_id": r.dossier_id, "version": version.numero,
+                     "destinataire": diffusion.destinataire, "motif": diffusion.motif,
+                     "diffusion_id": diffusion.id})
+        payload = dict(RenseignementSerializer(r).data)
+        payload.update({
+            "diffusion_id": diffusion.id,
+            "export_destinataire": diffusion.destinataire,
+            "export_motif": diffusion.motif,
+            "version_exportee": version.numero,
+        })
+        return Response(payload, status=status.HTTP_201_CREATED)

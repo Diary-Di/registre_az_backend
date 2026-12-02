@@ -21,6 +21,7 @@ from apps.access.views import CompartimentsDisponiblesView, MembresUniteView
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('apps.users.urls')),
+    path('api/', include('apps.access.admin_urls')),
     path('api/compartiments/', CompartimentsDisponiblesView.as_view()),
     path('api/membres/', MembresUniteView.as_view()),
     path('api/dossiers/', include('apps.dossiers.urls')),

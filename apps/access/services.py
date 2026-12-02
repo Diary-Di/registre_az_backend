@@ -23,7 +23,7 @@ from apps.users.models import Habilitation, UtilisateurRole
 ROLE_ACTIONS = {
     "analyste": {"lire", "creer", "modifier", "rechercher", "telecharger"},
     "chef_cellule": {"lire", "creer", "modifier", "rechercher", "telecharger", "valider"},
-    "directeur_service": {"lire", "rechercher", "telecharger", "valider"},
+    "directeur_service": {"lire", "rechercher", "telecharger", "valider", "exporter"},
     "conformite": {"lire", "rechercher"},
     "admin_technique": set(),  # aucune lecture métier
     "auditeur": set(),         # journaux uniquement (hors dossiers)
