@@ -43,6 +43,23 @@ def test_auditeur_consulte_uniquement_le_journal(monde):
     assert reponse.json()["results"][0]["contexte"]["test"] is True
 
 
+def test_admin_technique_consulte_les_journaux(monde):
+    admin = monde.utilisateur("admin1", role="admin_technique")
+    JournalAcces.objects.create(
+        acteur=admin,
+        action="administrer",
+        type_objet="utilisateur",
+        objet_id=1,
+        resultat="autorisé",
+        contexte={"test": True},
+    )
+
+    reponse = monde.client(admin).get("/api/audit/journal/")
+
+    assert reponse.status_code == 200
+    assert any(item["action"] == "administrer" for item in reponse.json()["results"])
+
+
 def test_admin_gere_les_comptes_de_toutes_les_unites_de_son_organisme(monde):
     admin = monde.utilisateur("admin1", role="admin_technique")
     unite = UniteOrg.objects.create(organisme=monde.unite.organisme, nom="Autre unité")

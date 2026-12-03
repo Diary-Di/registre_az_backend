@@ -278,7 +278,7 @@ class ComptesView(APIView):
 
 class JournalView(APIView):
     def get(self, request):
-        require_role(request.user, "auditeur", "conformite")
+        require_role(request.user, "auditeur", "conformite", "admin_technique")
         qs = JournalAcces.objects.select_related("acteur").all()
         acteur = request.query_params.get("acteur")
         action = request.query_params.get("action")
