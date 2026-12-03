@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from apps.access.models import AutorisationDossier, Blocage, JournalAcces
+from apps.users.models import Habilitation, Organisme, Role, UniteOrg, Utilisateur, UtilisateurRole
 from apps.dossiers.models import Diffusion
 
 
@@ -40,6 +41,74 @@ def test_auditeur_consulte_uniquement_le_journal(monde):
     assert reponse.status_code == 200
     assert reponse.json()["count"] >= 1
     assert reponse.json()["results"][0]["contexte"]["test"] is True
+
+
+def test_admin_gere_les_comptes_de_toutes_les_unites_de_son_organisme(monde):
+    admin = monde.utilisateur("admin1", role="admin_technique")
+    unite = UniteOrg.objects.create(organisme=monde.unite.organisme, nom="Autre unité")
+    compte = Utilisateur.objects.create(
+        identifiant="analyste-autre-unite",
+        unite=unite,
+        statut="actif",
+    )
+    UtilisateurRole.objects.create(
+        utilisateur=compte,
+        role=Role.objects.get(code="analyste"),
+        debut=monde.hier,
+    )
+    Habilitation.objects.create(
+        utilisateur=compte,
+        niveau_max=1,
+        debut=monde.hier,
+        autorite="test",
+    )
+    client = monde.client(admin)
+
+    liste = client.get("/api/admin/comptes/")
+
+    assert liste.status_code == 200
+    analyste = next(item for item in liste.json() if item["id"] == compte.id)
+    assert analyste["roles"] == ["analyste"]
+    assert client.patch(
+        "/api/admin/comptes/",
+        {"utilisateur_id": compte.id, "niveau_max": 3, "roles": ["auditeur"]},
+        format="json",
+    ).status_code == 200
+    assert Habilitation.objects.filter(
+        utilisateur=compte,
+        niveau_max=3,
+        fin__isnull=True,
+    ).exists()
+    assert UtilisateurRole.objects.filter(
+        utilisateur=compte,
+        role__code="auditeur",
+        fin__isnull=True,
+    ).exists()
+
+
+def test_admin_ne_gere_pas_les_comptes_d_un_autre_organisme(monde):
+    admin = monde.utilisateur("admin1", role="admin_technique")
+    organisme = Organisme.objects.create(nom="Autre organisme")
+    unite = UniteOrg.objects.create(organisme=organisme, nom="Unité externe")
+    compte = Utilisateur.objects.create(
+        identifiant="compte-externe",
+        unite=unite,
+        statut="actif",
+    )
+    client = monde.client(admin)
+
+    liste = client.get("/api/admin/comptes/")
+    modification = client.patch(
+        "/api/admin/comptes/",
+        {"utilisateur_id": compte.id, "statut": "suspendu"},
+        format="json",
+    )
+
+    assert liste.status_code == 200
+    assert all(item["id"] != compte.id for item in liste.json())
+    assert modification.status_code == 403
+    compte.refresh_from_db()
+    assert compte.statut == "actif"
 
 
 def test_directeur_exporte_une_fiche_validee(monde):

@@ -216,7 +216,9 @@ class ComptesView(APIView):
         require_role(request.user, "admin_technique")
         now = timezone.now()
         en_cours = Q(debut__lte=now) & (Q(fin__isnull=True) | Q(fin__gt=now))
-        items = Utilisateur.objects.select_related("unite").filter(unite=request.user.unite).order_by("identifiant")
+        items = Utilisateur.objects.select_related("unite").filter(
+            unite__organisme_id=request.user.unite.organisme_id
+        ).order_by("identifiant")
         data = []
         for item in items:
             hab = Habilitation.objects.filter(en_cours, utilisateur=item).order_by("-niveau_max").first()
@@ -242,7 +244,10 @@ class ComptesView(APIView):
         form.is_valid(raise_exception=True)
         d = form.validated_data
         try:
-            item = Utilisateur.objects.get(pk=d["utilisateur_id"], unite=request.user.unite)
+            item = Utilisateur.objects.get(
+                pk=d["utilisateur_id"],
+                unite__organisme_id=request.user.unite.organisme_id,
+            )
         except Utilisateur.DoesNotExist:
             raise PermissionDenied(REFUS)
         now = timezone.now()
